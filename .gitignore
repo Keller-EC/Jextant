@@ -1,0 +1,17 @@
+/bin/
+/dist/
+/out/
+/docs/
+/lab/packages/
+*.exe
+*.test
+coverage.*
+*.coverprofile
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+.env
+*.md
+!/README.md
+!/CHANGELOG.md
