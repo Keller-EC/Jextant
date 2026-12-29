@@ -218,6 +218,13 @@ func (c *Client) Target() target.Target {
 	return c.target
 }
 
+// Requests returns the number of HTTP requests sent so far.
+func (c *Client) Requests() int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.requests
+}
+
 // Get fetches a path below the target base.
 func (c *Client) Get(ctx context.Context, path string) (*Response, error) {
 	if err := ctx.Err(); err != nil {

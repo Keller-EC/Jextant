@@ -551,6 +551,9 @@ func TestRequestLimit(t *testing.T) {
 	if requests.Load() != 2 {
 		t.Errorf("server got %d requests, want 2", requests.Load())
 	}
+	if got := client.Requests(); got != 2 {
+		t.Errorf("client.Requests() = %d, want 2", got)
+	}
 	if resp, err := client.Get(context.Background(), "p0"); err != nil || resp.Status != http.StatusOK {
 		t.Errorf("cached request after limit: resp=%v err=%v", resp, err)
 	}
