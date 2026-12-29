@@ -1,0 +1,23 @@
+version: "2"
+
+linters:
+  default: standard
+  enable:
+    - errorlint
+    - forbidigo
+  settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pkg: ^net/http$
+          pattern: ^http\.(Get|Post|PostForm|Head|NewRequest|NewRequestWithContext|DefaultClient)$
+          msg: use internal/fetch for HTTP requests
+  exclusions:
+    rules:
+      - path: (^|/)(internal/(fetch|dbupdate|dbbuild)/|.*_test\.go$)
+        linters:
+          - forbidigo
+
+formatters:
+  enable:
+    - gofmt
