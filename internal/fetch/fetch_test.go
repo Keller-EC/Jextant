@@ -1007,6 +1007,31 @@ func TestCanceledBeforeRequest(t *testing.T) {
 	}
 }
 
+func TestSetBaseSeparatesCachedPaths(t *testing.T) {
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, r.URL.Path)
+	})
+	client, err := NewClient(mustTarget(t, srv.URL+"/en/"), "v0.1.0", Options{Clock: newFakeClock()})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	for _, base := range []string{"/en/", "/"} {
+		if err := client.SetBase(mustTarget(t, srv.URL+base)); err != nil {
+			t.Fatalf("SetBase(%q): %v", base, err)
+		}
+		resp, err := client.Get(context.Background(), "file.xml")
+		if err != nil {
+			t.Fatalf("Get below %q: %v", base, err)
+		}
+		if want := base + "file.xml"; string(resp.Body) != want {
+			t.Errorf("body below %q = %q, want %q", base, resp.Body, want)
+		}
+	}
+	if err := client.SetBase(mustTarget(t, "http://evil.test/")); err == nil {
+		t.Error("SetBase accepted another host")
+	}
+}
+
 func TestCacheRequestsPathOnce(t *testing.T) {
 	var requests atomic.Int32
 	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {

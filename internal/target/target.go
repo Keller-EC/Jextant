@@ -25,6 +25,7 @@ func (e *RedirectError) Error() string {
 type Target struct {
 	base     *url.URL
 	fallback *url.URL
+	entry    string
 }
 
 // Parse parses a user-supplied target address and derives its base URL.
@@ -59,7 +60,7 @@ func Parse(input string) (Target, error) {
 		Host:   u.Host,
 		Path:   basePath(u.Path),
 	}
-	t := Target{base: base}
+	t := Target{base: base, entry: entryPage(u.Path, base.Path)}
 	if !hadScheme {
 		t.fallback = &url.URL{
 			Scheme: "http",
@@ -76,6 +77,46 @@ func (t Target) String() string {
 		return ""
 	}
 	return t.base.String()
+}
+
+// Entry returns the path of the page the user entered, without the query. It is
+// empty when the address points to the base.
+func (t Target) Entry() string {
+	return t.entry
+}
+
+// Path returns the base path of the target. It starts and ends with a slash.
+func (t Target) Path() string {
+	if t.base == nil {
+		return ""
+	}
+	return t.base.Path
+}
+
+// Rebase returns the target with its base moved to another directory on the
+// same host. The directory comes from the site, so it must contain the current
+// base or lie inside it. Anything else could be an unrelated application.
+func (t Target) Rebase(dir string) (Target, error) {
+	if t.base == nil {
+		return Target{}, errors.New("target is not initialized")
+	}
+	if dir != "" && (dir[0] != '/' || strings.HasPrefix(dir, "//")) {
+		return Target{}, fmt.Errorf("%w: %q", ErrOutside, dir)
+	}
+	clean := path.Clean("/" + dir)
+	if clean != "/" {
+		clean += "/"
+	}
+	if !strings.HasPrefix(t.base.Path, clean) && !strings.HasPrefix(clean, t.base.Path) {
+		return Target{}, fmt.Errorf("%w: %q", ErrOutside, dir)
+	}
+	return Target{base: &url.URL{Scheme: t.base.Scheme, Host: t.base.Host, Path: clean}}, nil
+}
+
+// SameHost reports whether both targets use the same scheme, host and port.
+func (t Target) SameHost(o Target) bool {
+	return t.base != nil && o.base != nil &&
+		t.base.Scheme == o.base.Scheme && strings.EqualFold(t.base.Host, o.base.Host)
 }
 
 // Fallback returns the http target to try when a bare host failed over https.
@@ -156,32 +197,38 @@ func (t Target) Redirect(rawURL string) (Target, error) {
 	return Target{base: base}, nil
 }
 
+// basePath returns the directory a URL path points into. Joomla routes start at
+// "index.php" and the back end at "administrator", so the site is above them.
 func basePath(p string) string {
-	if p == "" {
-		return "/"
-	}
-	clean := path.Clean(p)
-	if clean == "." {
-		clean = "/"
-	}
-	if strings.HasSuffix(clean, "/administrator") {
-		clean = strings.TrimSuffix(clean, "/administrator")
-		if clean == "" {
-			return "/"
+	base := "/"
+	p = cleanPath(p)
+	for _, segment := range strings.Split(p[:strings.LastIndex(p, "/")+1], "/") {
+		if segment == "administrator" || segment == "index.php" {
+			break
 		}
-		return clean + "/"
-	}
-	if strings.HasSuffix(p, "/") {
-		if clean == "/" {
-			return "/"
+		if segment != "" {
+			base += segment + "/"
 		}
-		return clean + "/"
 	}
-	dir := path.Dir(clean)
-	if dir == "/" {
-		return "/"
+	return base
+}
+
+// entryPage returns the page to load first, or an empty string for the base
+// itself. "/joomla" can be a directory or a page, only the server knows that.
+func entryPage(p, base string) string {
+	page := cleanPath(p)
+	if page == base || strings.HasPrefix(page+"/", base+"administrator/") {
+		return ""
 	}
-	return dir + "/"
+	return (&url.URL{Path: page}).EscapedPath()
+}
+
+func cleanPath(p string) string {
+	clean := path.Clean("/" + p)
+	if clean != "/" && strings.HasSuffix(p, "/") {
+		clean += "/"
+	}
+	return clean
 }
 
 func allowedRedirect(from, to *url.URL) bool {

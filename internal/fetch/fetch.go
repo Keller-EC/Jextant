@@ -218,6 +218,17 @@ func (c *Client) Target() target.Target {
 	return c.target
 }
 
+// SetBase moves the client to another base on the current host.
+func (c *Client) SetBase(t target.Target) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.target.SameHost(t) {
+		return fmt.Errorf("base %s is not on the target host", t)
+	}
+	c.target = t
+	return nil
+}
+
 // Requests returns the number of HTTP requests sent so far.
 func (c *Client) Requests() int {
 	c.mu.Lock()
@@ -233,16 +244,19 @@ func (c *Client) Get(ctx context.Context, path string) (*Response, error) {
 	if err := c.checkStopped(); err != nil {
 		return nil, err
 	}
-	if _, err := c.Target().Resolve(path); err != nil {
+	// The key is the full URL: the base can move during a scan, and the same
+	// relative path then means another file.
+	key, err := c.Target().Resolve(path)
+	if err != nil {
 		return nil, err
 	}
 
 	c.cacheMu.Lock()
-	if resp, ok := c.cache[path]; ok {
+	if resp, ok := c.cache[key]; ok {
 		c.cacheMu.Unlock()
 		return cloneResponse(resp), nil
 	}
-	if call, ok := c.calls[path]; ok {
+	if call, ok := c.calls[key]; ok {
 		c.cacheMu.Unlock()
 		select {
 		case <-call.done:
@@ -255,19 +269,20 @@ func (c *Client) Get(ctx context.Context, path string) (*Response, error) {
 		}
 	}
 	call := &cacheCall{done: make(chan struct{})}
-	c.calls[path] = call
+	c.calls[key] = call
 	c.cacheMu.Unlock()
 
 	first := c.claimFirst()
-	resp, err := c.getOnce(ctx, path, first)
+	resp, err := c.getOnce(ctx, path, key, first)
 
 	c.cacheMu.Lock()
 	if err == nil && shouldCache(resp.Status) {
-		c.cache[path] = cloneResponse(resp)
+		c.cache[key] = cloneResponse(resp)
+		c.cache[resp.URL] = cloneResponse(resp)
 	}
 	call.resp = resp
 	call.err = err
-	delete(c.calls, path)
+	delete(c.calls, key)
 	c.cacheMu.Unlock()
 	close(call.done)
 
@@ -277,11 +292,7 @@ func (c *Client) Get(ctx context.Context, path string) (*Response, error) {
 	return resp, nil
 }
 
-func (c *Client) getOnce(ctx context.Context, path string, first bool) (*Response, error) {
-	currentURL, err := c.Target().Resolve(path)
-	if err != nil {
-		return nil, err
-	}
+func (c *Client) getOnce(ctx context.Context, path, currentURL string, first bool) (*Response, error) {
 	redirects := 0
 	networkRetried := false
 	statusRetried := false

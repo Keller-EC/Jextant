@@ -3,6 +3,7 @@ package scan
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -43,6 +44,7 @@ func (c *fakeClock) Sleep(ctx context.Context, d time.Duration) error {
 type route struct {
 	status      int
 	contentType string
+	location    string
 	body        []byte
 }
 
@@ -66,6 +68,9 @@ func newRouteSite(t *testing.T, routes map[string]route) *testSite {
 		}
 		if rt.contentType != "" {
 			w.Header().Set("Content-Type", rt.contentType)
+		}
+		if rt.location != "" {
+			w.Header().Set("Location", rt.location)
 		}
 		if rt.status != 0 {
 			w.WriteHeader(rt.status)
@@ -396,6 +401,90 @@ func TestScanDetectionCases(t *testing.T) {
 				t.Errorf("Coverage = %+v", report.Coverage)
 			}
 		})
+	}
+}
+
+func TestScanFindsInstallationDirectory(t *testing.T) {
+	const (
+		manifestPath = "/" + joomla.PathJoomlaManifest
+		languagePath = "/" + joomla.PathLanguageMeta
+	)
+	page := func(root string) route {
+		return htmlRoute(`<script type="application/json" class="joomla-script-options">{"system.paths":{"root":"` + root + `"}}</script>`)
+	}
+	redirect := func(to string) route { return route{status: http.StatusFound, location: to} }
+	plain := htmlRoute("<html><body>Hello</body></html>")
+
+	tests := []struct {
+		name     string
+		input    string
+		install  string
+		pages    map[string]route
+		wantBase string
+	}{
+		{"redirect to a language", "/", "", map[string]route{"/": redirect("/en/"), "/en/": page("")}, "/"},
+		{"redirect to a language without rewrite", "/", "", map[string]route{"/": redirect("/index.php/en/"), "/index.php/en/": page("")}, "/"},
+		{"redirect to a language, page has no paths", "/", "", map[string]route{"/": redirect("/en/"), "/en/": plain}, "/"},
+		{"redirect to a subdirectory", "/", "/joomla", map[string]route{"/": redirect("/joomla/"), "/joomla/": page("/joomla")}, "/joomla/"},
+		{"redirect to a subdirectory, page has no paths", "/", "/joomla", map[string]route{"/": redirect("/joomla/"), "/joomla/": plain}, "/joomla/"},
+		{"subdirectory without a slash", "/joomla", "/joomla", map[string]route{"/": plain, "/joomla": redirect("/joomla/"), "/joomla/": page("/joomla")}, "/joomla/"},
+		{"subdirectory without a slash and a redirect", "/joomla", "/joomla", map[string]route{"/": plain, "/joomla": page("/joomla")}, "/joomla/"},
+		{"link to an inner page", "/en/about", "", map[string]route{"/": page(""), "/en/about": page("")}, "/"},
+		{"link to a page behind index.php", "/index.php/en/about?task=x", "", map[string]route{"/index.php/en/about": page("")}, "/"},
+		{"link to the back end", "/joomla/administrator/index.php", "/joomla", map[string]route{"/joomla/": page("/joomla")}, "/joomla/"},
+		{"site rewritten to the web root", "/", "/joomla", map[string]route{"/": page("/joomla")}, "/joomla/"},
+		{"internal path of a reverse proxy", "/", "", map[string]route{"/": page("/internal")}, "/"},
+		{"unrelated path in the page", "/joomla/", "/joomla", map[string]route{"/joomla/": page("/other")}, "/joomla/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			routes := map[string]route{
+				tt.install + manifestPath: xmlRoute(t, "6.2.2", "administrator/manifests/files/joomla.xml"),
+				tt.install + languagePath: xmlRoute(t, "6.2.2", "language/en-GB/langmetadata.xml"),
+			}
+			maps.Copy(routes, tt.pages)
+			site := newRouteSite(t, routes)
+
+			report, err := Run(context.Background(), site.srv.URL+tt.input, testOptions())
+			_ = requireOutcome(t, report, err, model.StatusOK, ExitOK)
+			if want := site.srv.URL + tt.wantBase; report.Target.BaseURL != want {
+				t.Errorf("BaseURL = %q, want %q", report.Target.BaseURL, want)
+			}
+			if v := report.Joomla.Version; v.Status != model.VersionExact || v.Raw != "6.2.2" {
+				t.Errorf("Version = %+v, want exact 6.2.2", v)
+			}
+			seen := map[string]bool{}
+			for _, path := range site.Paths() {
+				if seen[path] {
+					t.Errorf("%s was requested twice", path)
+				}
+				seen[path] = true
+			}
+		})
+	}
+}
+
+func TestScanTrustsPagePathWhenXMLIsBlocked(t *testing.T) {
+	srv := newTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case strings.HasSuffix(r.URL.Path, ".xml"):
+			http.Error(w, "Forbidden", http.StatusForbidden)
+		case r.URL.Path == "/":
+			http.Redirect(w, r, "/en/", http.StatusFound)
+		case r.URL.Path == "/en/":
+			w.Header().Set("Content-Type", "text/html")
+			_, _ = w.Write([]byte(`<script type="application/json" class="joomla-script-options">{"system.paths":{"root":""}}</script>`))
+		default:
+			http.NotFound(w, r)
+		}
+	})
+	report, err := Run(context.Background(), srv.URL, testOptions())
+	_ = requireOutcome(t, report, err, model.StatusOK, ExitOK)
+	if report.Target.BaseURL != srv.URL+"/" {
+		t.Errorf("BaseURL = %q, want %q", report.Target.BaseURL, srv.URL+"/")
+	}
+	if v := report.Joomla.Version; v.Status != model.VersionUnknown || v.Reason != model.ReasonBlocked {
+		t.Errorf("Version = %+v, want unknown/blocked", v)
 	}
 }
 

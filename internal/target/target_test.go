@@ -18,6 +18,13 @@ func TestParseTargets(t *testing.T) {
 		{"https://example.com/joomla/administrator/", "https://example.com/joomla/"},
 		{"http://example.com:8080/site/", "http://example.com:8080/site/"},
 		{"  https://example.com  ", "https://example.com/"},
+		{"https://example.com/joomla/page.html", "https://example.com/joomla/"},
+		{"https://example.com/en/about", "https://example.com/en/"},
+		{"https://example.com/index.php/en/about", "https://example.com/"},
+		{"https://example.com/administrator", "https://example.com/"},
+		{"https://example.com/administrator/index.php", "https://example.com/"},
+		{"https://example.com/joomla/administrator/index.php?option=com_users", "https://example.com/joomla/"},
+		{"https://example.com/my-administrator/", "https://example.com/my-administrator/"},
 	}
 
 	for _, tt := range tests {
@@ -132,6 +139,103 @@ func TestResolve(t *testing.T) {
 	}
 }
 
+func TestEntry(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{"https://example.com", ""},
+		{"https://example.com/", ""},
+		{"https://example.com/joomla/", ""},
+		{"https://example.com/joomla", "/joomla"},
+		{"https://example.com/joomla3.10", "/joomla3.10"},
+		{"https://example.com/en/about", "/en/about"},
+		{"https://example.com/a:b", "/a:b"},
+		{"https://example.com/x/..", ""},
+		{"https://example.com/a%20b", "/a%20b"},
+		{"https://example.com/index.php/en/", "/index.php/en/"},
+		{"https://example.com/index.php?option=com_users&task=user.logout", "/index.php"},
+		{"https://example.com/administrator", ""},
+		{"https://example.com/joomla/administrator/index.php", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.input, func(t *testing.T) {
+			tgt, err := Parse(tt.input)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			got := tgt.Entry()
+			if got != tt.want {
+				t.Errorf("Entry() = %q, want %q", got, tt.want)
+			}
+			if _, err := tgt.Resolve(got); err != nil {
+				t.Errorf("Resolve(%q): %v", got, err)
+			}
+		})
+	}
+}
+
+func TestRebase(t *testing.T) {
+	tests := []struct {
+		base string
+		dir  string
+		want string
+	}{
+		{"https://example.com/en/", "", "https://example.com/"},
+		{"https://example.com/en/", "/", "https://example.com/"},
+		{"https://example.com/joomla/en/", "/joomla", "https://example.com/joomla/"},
+		{"https://example.com/", "/joomla", "https://example.com/joomla/"},
+		{"https://example.com/joomla/", "/joomla/", "https://example.com/joomla/"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.base+" -> "+tt.dir, func(t *testing.T) {
+			base, err := Parse(tt.base)
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			got, err := base.Rebase(tt.dir)
+			if err != nil {
+				t.Fatalf("Rebase(%q): %v", tt.dir, err)
+			}
+			if got.String() != tt.want {
+				t.Errorf("Rebase(%q) = %q, want %q", tt.dir, got, tt.want)
+			}
+		})
+	}
+
+	base, err := Parse("https://example.com/joomla/")
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+	for _, dir := range []string{"/other", "/joomla2", "/joomla/../other", "//evil.test", "https://evil.test/", "joomla"} {
+		if got, err := base.Rebase(dir); !errors.Is(err, ErrOutside) {
+			t.Errorf("Rebase(%q) = %q, %v, want ErrOutside", dir, got, err)
+		}
+	}
+}
+
+func TestSameHost(t *testing.T) {
+	tests := []struct {
+		a, b string
+		want bool
+	}{
+		{"https://example.com/", "https://EXAMPLE.com/joomla/", true},
+		{"https://example.com/", "http://example.com/", false},
+		{"https://example.com/", "https://www.example.com/", false},
+		{"https://example.com/", "https://example.com:8443/", false},
+	}
+	for _, tt := range tests {
+		a, errA := Parse(tt.a)
+		b, errB := Parse(tt.b)
+		if errA != nil || errB != nil {
+			t.Fatalf("Parse: %v, %v", errA, errB)
+		}
+		if got := a.SameHost(b); got != tt.want {
+			t.Errorf("SameHost(%q, %q) = %v, want %v", tt.a, tt.b, got, tt.want)
+		}
+	}
+}
+
 func TestRedirectAllowsSameSite(t *testing.T) {
 	tests := []struct {
 		base string
@@ -141,6 +245,8 @@ func TestRedirectAllowsSameSite(t *testing.T) {
 		{"http://example.com/", "https://www.example.com/joomla/", "https://www.example.com/joomla/"},
 		{"https://www.example.com/joomla/", "https://example.com/", "https://example.com/"},
 		{"https://example.com/old/", "/new/", "https://example.com/new/"},
+		{"https://example.com/", "/index.php/en/", "https://example.com/"},
+		{"https://example.com/", "/home", "https://example.com/"},
 		{"http://example.com:8080/", "https://www.example.com:8080/site/", "https://www.example.com:8080/site/"},
 	}
 

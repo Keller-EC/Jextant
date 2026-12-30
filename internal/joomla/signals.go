@@ -3,6 +3,7 @@ package joomla
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 
 	"golang.org/x/net/html"
@@ -108,16 +109,39 @@ func ParseHTML(data []byte) Signals {
 	}
 }
 
-func signalsFromTag(tok html.Token) Signals {
-	var s Signals
-	tag := strings.ToLower(tok.Data)
-
-	if tag == "script" {
-		if strings.EqualFold(attrValue(tok, "type"), "application/json") &&
-			hasClass(tok, "joomla-script-options") {
-			s.scriptOptions = true
+// InstallPath returns the installation path that Joomla writes to the
+// "system.paths" script option. It is empty for a site in the web root.
+func InstallPath(data []byte) (string, bool) {
+	z := html.NewTokenizer(bytes.NewReader(data))
+	for {
+		tt := z.Next()
+		if tt == html.ErrorToken {
+			return "", false
+		}
+		if tt != html.StartTagToken || !isScriptOptions(z.Token()) || z.Next() != html.TextToken {
+			continue
+		}
+		var options struct {
+			Paths struct {
+				Root *string `json:"root"`
+			} `json:"system.paths"`
+		}
+		if err := json.Unmarshal(z.Text(), &options); err == nil && options.Paths.Root != nil {
+			return *options.Paths.Root, true
 		}
 	}
+}
+
+func isScriptOptions(tok html.Token) bool {
+	return strings.EqualFold(tok.Data, "script") &&
+		strings.EqualFold(attrValue(tok, "type"), "application/json") &&
+		hasClass(tok, "joomla-script-options")
+}
+
+func signalsFromTag(tok html.Token) Signals {
+	s := Signals{scriptOptions: isScriptOptions(tok)}
+	tag := strings.ToLower(tok.Data)
+
 	if tag == "meta" {
 		if strings.EqualFold(attrValue(tok, "name"), "generator") &&
 			strings.HasPrefix(strings.TrimSpace(attrValue(tok, "content")), "Joomla!") {

@@ -92,6 +92,12 @@ func CheckCore(ctx context.Context, g Getter) (Core, error) {
 	return core, nil
 }
 
+// HasCoreManifest reports whether the current base serves the core manifest.
+func HasCoreManifest(ctx context.Context, g Getter) (bool, error) {
+	res, err := readManifestSource(ctx, g)
+	return res.signal, err
+}
+
 func readManifestSource(ctx context.Context, g Getter) (sourceResult, error) {
 	s := sourceResult{path: PathJoomlaManifest, kind: "manifest"}
 	resp, err := g.Get(ctx, PathJoomlaManifest)

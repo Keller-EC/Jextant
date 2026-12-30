@@ -129,7 +129,7 @@ func Run(ctx context.Context, input string, opts Options) (*model.Report, error)
 		}
 	}
 
-	homepage, err := client.Get(ctx, "")
+	homepage, err := client.Get(ctx, tgt.Entry())
 	if err != nil {
 		status, cause := classifyFetchError(ctx, err)
 		switch status {
@@ -151,6 +151,11 @@ func Run(ctx context.Context, input string, opts Options) (*model.Report, error)
 		return finish(model.StatusUnreachable, fmt.Errorf("HTTP %d", homepage.Status))
 	}
 	setSignals(signals.Merge(joomla.ParseHTML(homepage.Body)))
+
+	if err := locateBase(ctx, client, tgt, homepage.Body); err != nil {
+		status, cause := classifyFetchError(ctx, err)
+		return finish(status, cause)
+	}
 
 	if !signals.HasStrong() {
 		adminResp, adminErr := client.Get(ctx, "administrator/")
@@ -186,6 +191,46 @@ func Run(ctx context.Context, input string, opts Options) (*model.Report, error)
 		return finish(model.StatusOK, nil)
 	}
 	return finish(model.StatusNotJoomla, nil)
+}
+
+// locateBase moves the client to the Joomla installation directory. The first
+// page can be deeper than that: a multilingual site redirects "/" to "/en/",
+// and users paste links to inner pages.
+func locateBase(ctx context.Context, client *fetch.Client, entry target.Target, page []byte) error {
+	current := client.Target()
+	var bases []target.Target
+	add := func(dir string) {
+		base, err := current.Rebase(dir)
+		if err != nil {
+			return
+		}
+		for _, known := range bases {
+			if known.Path() == base.Path() {
+				return
+			}
+		}
+		bases = append(bases, base)
+	}
+	if root, ok := joomla.InstallPath(page); ok {
+		add(root)
+	}
+	add(current.Path())
+	add(entry.Path())
+
+	// The path from the page can be wrong behind a reverse proxy, so it is
+	// checked when there is something else to try.
+	if len(bases) > 1 {
+		for _, base := range bases {
+			if err := client.SetBase(base); err != nil {
+				return err
+			}
+			found, err := joomla.HasCoreManifest(ctx, client)
+			if err != nil || found {
+				return err
+			}
+		}
+	}
+	return client.SetBase(bases[0])
 }
 
 func unknownVersion(reason string) model.Version {

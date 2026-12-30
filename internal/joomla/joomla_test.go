@@ -143,6 +143,33 @@ func TestParseHTMLSignals(t *testing.T) {
 	}
 }
 
+func TestInstallPath(t *testing.T) {
+	const open = `<script type="application/json" class="joomla-script-options new">`
+	tests := []struct {
+		name string
+		html string
+		want string
+		ok   bool
+	}{
+		{"web root", open + `{"system.paths":{"root":"","rootFull":"https:\/\/example.com\/","base":"","baseFull":"x"}}</script>`, "", true},
+		{"subdirectory", open + `{"csrf.token":"x","system.paths":{"root":"\/joomla","base":"\/joomla\/administrator"}}</script>`, "/joomla", true},
+		{"second block", open + `{"a":1}</script>` + open + `{"system.paths":{"root":"/joomla"}}</script>`, "/joomla", true},
+		{"no paths", open + `{}</script>`, "", false},
+		{"wrong type", open + `{"system.paths":[]}</script>`, "", false},
+		{"cut off", open + `{"system.paths":{"root":"/joo`, "", false},
+		{"empty block", open + `</script>`, "", false},
+		{"other script", `<script type="application/json">{"system.paths":{"root":"/x"}}</script>`, "", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := InstallPath([]byte(tt.html))
+			if got != tt.want || ok != tt.ok {
+				t.Errorf("InstallPath() = %q, %v, want %q, %v", got, ok, tt.want, tt.ok)
+			}
+		})
+	}
+}
+
 func TestIsBlockedResponse(t *testing.T) {
 	tests := []struct {
 		name string
