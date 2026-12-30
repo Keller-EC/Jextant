@@ -82,9 +82,8 @@ func Run(ctx context.Context, input string, opts Options) (*model.Report, error)
 			Version: toolVersion,
 		},
 		Target: model.Target{
-			Input:       input,
-			BaseURL:     tgt.String(),
-			TLSVerified: !opts.Fetch.Insecure,
+			Input:   input,
+			BaseURL: tgt.String(),
 		},
 		StartedAt: started,
 		Joomla: model.Joomla{
@@ -141,6 +140,7 @@ func Run(ctx context.Context, input string, opts Options) (*model.Report, error)
 		return finish(status, cause)
 	}
 	report.Coverage.Pages = 1
+	report.Target.TLSVerified = client.Target().HTTPS() && !opts.Fetch.Insecure
 
 	if joomla.IsBlockedResponse(homepage) {
 		report.Joomla.Version = unknownVersion(model.ReasonBlocked)

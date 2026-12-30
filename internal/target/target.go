@@ -79,6 +79,11 @@ func (t Target) String() string {
 	return t.base.String()
 }
 
+// HTTPS reports whether the target is reached over TLS.
+func (t Target) HTTPS() bool {
+	return t.base != nil && t.base.Scheme == "https"
+}
+
 // Entry returns the path of the page the user entered, without the query. It is
 // empty when the address points to the base.
 func (t Target) Entry() string {

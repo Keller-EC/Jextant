@@ -60,7 +60,8 @@ type Database struct {
 	Origin     string `json:"origin"`
 }
 
-// Target describes the requested scan target.
+// Target describes the requested scan target. TLSVerified is true only when the
+// site answered over https and its certificate was checked.
 type Target struct {
 	Input       string `json:"input"`
 	BaseURL     string `json:"base_url"`
