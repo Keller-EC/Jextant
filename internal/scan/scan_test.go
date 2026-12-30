@@ -558,6 +558,50 @@ func TestScanBlockedHomepage(t *testing.T) {
 	}
 }
 
+func TestScanServerErrorOnHomepage(t *testing.T) {
+	const (
+		generator = `<meta name="generator" content="Joomla! - Open Source Content Management">`
+		loginForm = `<form action="/index.php" method="post"><input type="hidden" name="option" value="com_users"></form>`
+	)
+	page := func(status int, body string) route {
+		return route{status: status, contentType: "text/html; charset=utf-8", body: []byte(body)}
+	}
+	manifest := map[string]route{
+		"/" + joomla.PathJoomlaManifest: xmlRoute(t, "6.2.2", "administrator/manifests/files/joomla.xml"),
+	}
+
+	tests := []struct {
+		name        string
+		home        route
+		files       map[string]route
+		wantStatus  string
+		wantCode    int
+		wantVersion string
+		wantPaths   int
+	}{
+		{"offline mode", page(503, generator+loginForm), manifest, model.StatusOK, ExitOK, "6.2.2", 0},
+		{"error page with a generator", page(500, generator), manifest, model.StatusOK, ExitOK, "6.2.2", 0},
+		{"offline mode, files are closed", page(503, generator+loginForm), nil, model.StatusOK, ExitOK, "", 0},
+		{"one weak signal and no files", page(500, generator), nil, model.StatusUnreachable, ExitError, "", 0},
+		{"no signals", page(500, "<html>Error</html>"), manifest, model.StatusUnreachable, ExitError, "", 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			routes := map[string]route{"/": tt.home}
+			maps.Copy(routes, tt.files)
+			site := newRouteSite(t, routes)
+			report, err := Run(context.Background(), site.srv.URL, testOptions())
+			_ = requireOutcome(t, report, err, tt.wantStatus, tt.wantCode)
+			if report.Joomla.Version.Raw != tt.wantVersion {
+				t.Errorf("Version = %+v, want %q", report.Joomla.Version, tt.wantVersion)
+			}
+			if got := site.Paths(); tt.wantPaths != 0 && len(got) != tt.wantPaths {
+				t.Errorf("requested paths = %v, want %d", got, tt.wantPaths)
+			}
+		})
+	}
+}
+
 func TestScanUnreachable(t *testing.T) {
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {

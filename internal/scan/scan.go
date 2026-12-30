@@ -146,11 +146,15 @@ func Run(ctx context.Context, input string, opts Options) (*model.Report, error)
 		report.Joomla.Version = unknownVersion(model.ReasonBlocked)
 		return finish(model.StatusBlocked, fmt.Errorf("HTTP %d", homepage.Status))
 	}
-	if homepage.Status >= 500 {
+	setSignals(signals.Merge(joomla.ParseHTML(homepage.Body)))
+
+	// Joomla in offline mode answers 503 with its own page, and its files stay
+	// readable. An error page without Joomla signals is a broken server.
+	serverError := homepage.Status >= 500
+	if serverError && len(signals.List()) == 0 {
 		report.Joomla.Version = unknownVersion(model.ReasonRequestFailed)
 		return finish(model.StatusUnreachable, fmt.Errorf("HTTP %d", homepage.Status))
 	}
-	setSignals(signals.Merge(joomla.ParseHTML(homepage.Body)))
 
 	if err := locateBase(ctx, client, tgt, homepage.Body); err != nil {
 		status, cause := classifyFetchError(ctx, err)
@@ -189,6 +193,9 @@ func Run(ctx context.Context, input string, opts Options) (*model.Report, error)
 
 	if signals.Detected() {
 		return finish(model.StatusOK, nil)
+	}
+	if serverError {
+		return finish(model.StatusUnreachable, fmt.Errorf("HTTP %d", homepage.Status))
 	}
 	return finish(model.StatusNotJoomla, nil)
 }
