@@ -311,9 +311,10 @@ func (c *Client) getOnce(ctx context.Context, path, currentURL string, first boo
 			}
 			if !networkRetried {
 				networkRetried = true
-				if fallbackURL, ok := c.useFallback(path); ok {
-					currentURL = fallbackURL
-					continue
+				if !isCertificateError(err) {
+					if fallbackURL, ok := c.useFallback(path); ok {
+						currentURL = fallbackURL
+					}
 				}
 				continue
 			}
@@ -619,6 +620,13 @@ func readBody(r io.Reader, limit int64) ([]byte, bool, error) {
 			return nil, false, err
 		}
 	}
+}
+
+// isCertificateError reports whether the server speaks TLS but its certificate
+// is not trusted. Such a site has https, and going on over http would hide it.
+func isCertificateError(err error) bool {
+	var certErr *tls.CertificateVerificationError
+	return errors.As(err, &certErr)
 }
 
 func isRedirectStatus(status int) bool {

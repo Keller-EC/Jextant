@@ -4,13 +4,16 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -727,6 +730,45 @@ func TestSchemeFallback(t *testing.T) {
 	}
 	if got := client.Target().String(); got != srv.URL+"/" {
 		t.Errorf("target after fallback = %q, want %q", got, srv.URL+"/")
+	}
+}
+
+func TestNoSchemeFallbackOnBadCertificate(t *testing.T) {
+	secure := newTLSTestServer(t, func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.WriteString(w, "secure")
+	})
+	client, err := NewClient(mustTarget(t, "example.test"), "v0.1.0", Options{Clock: newFakeClock()})
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	// The certificate of the test server is self-signed. Port 80 is open too.
+	transport := client.httpClient.Transport.(*http.Transport)
+	transport.Proxy = nil
+	var mu sync.Mutex
+	var ports []string
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		_, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		mu.Lock()
+		ports = append(ports, port)
+		mu.Unlock()
+		return (&net.Dialer{}).DialContext(ctx, network, secure.Listener.Addr().String())
+	}
+
+	_, err = client.Get(context.Background(), "")
+	var certErr *tls.CertificateVerificationError
+	if !errors.As(err, &certErr) {
+		t.Fatalf("error = %v, want CertificateVerificationError", err)
+	}
+	if got := client.Target().String(); got != "https://example.test/" {
+		t.Errorf("target = %q, want https", got)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if slices.Contains(ports, "80") {
+		t.Errorf("dialed ports %v, want 443 only", ports)
 	}
 }
 
