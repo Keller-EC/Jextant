@@ -182,6 +182,13 @@ func TestIsBlockedResponse(t *testing.T) {
 		{"200 cloudflare", response(200, []byte("<html><title>Just a moment...</title></html>"), "text/html"), true},
 		{"503 protection", response(503, []byte("<html>Checking your browser before accessing</html>"), "text/html"), true},
 		{"404", response(404, nil, "text/html"), false},
+		{"200 cloudflare block", response(200, []byte("<title>Attention Required! | Cloudflare</title>"), "text/html"), true},
+		{"200 sucuri script", response(200, []byte("<script>var s='sucuri_cloudproxy_js'</script>"), "text/html"), true},
+		{"200 incapsula frame", response(200, []byte("<iframe>Request unsuccessful. Incapsula incident ID: 1</iframe>"), "text/html"), true},
+		{"article with the title phrase", response(200, []byte("<title>Blog</title><h2>Just a moment... our new blog</h2>"), "text/html"), false},
+		{"article about browser checks", response(200, []byte("<title>Blog</title><p>Checking your browser before accessing</p>"), "text/html"), false},
+		{"joomla article with the same title", response(200, []byte(`<title>Just a moment...</title><a href="/index.php?option=com_content">x</a>`), "text/html"), false},
+		{"joomla article about cloudflare", response(200, []byte(`<meta name="generator" content="Joomla!"><p>cf-browser-verification</p>`), "text/html"), false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

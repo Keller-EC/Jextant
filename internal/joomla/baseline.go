@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 
+	"golang.org/x/net/html"
+
 	"github.com/Keller-EC/Jextant/internal/fetch"
 )
 
@@ -59,7 +61,7 @@ func IsBlockedResponse(resp *fetch.Response) bool {
 		statusProxyAuthRequired, statusTooManyRequests:
 		return true
 	case statusOK, statusServiceUnavailable:
-		return isProtectionPage(resp.Body)
+		return isProtectionPage(resp.Status, resp.Body)
 	default:
 		return false
 	}
@@ -94,20 +96,46 @@ func isHTMLResponse(resp *fetch.Response) bool {
 		bytes.HasPrefix(lower, []byte("<html"))
 }
 
-func isProtectionPage(body []byte) bool {
-	lower := bytes.ToLower(body)
-	markers := [][]byte{
-		[]byte("just a moment..."),
-		[]byte("attention required! | cloudflare"),
-		[]byte("cf-browser-verification"),
-		[]byte("checking your browser before accessing"),
-		[]byte("sucuri_cloudproxy"),
-		[]byte("request unsuccessful. incapsula"),
+// isProtectionPage looks for challenge pages of known protection services.
+// They replace the page of the site, so a page with Joomla signals is never one.
+// Phrases that an article can contain count only in the title or with a 503.
+func isProtectionPage(status int, body []byte) bool {
+	if len(ParseHTML(body).List()) > 0 {
+		return false
 	}
+	title := strings.ToLower(pageTitle(body))
+	if strings.HasPrefix(title, "just a moment...") ||
+		strings.HasPrefix(title, "attention required! | cloudflare") {
+		return true
+	}
+
+	markers := []string{
+		"cf-browser-verification",
+		"sucuri_cloudproxy",
+		"request unsuccessful. incapsula",
+	}
+	if status == statusServiceUnavailable {
+		markers = append(markers, "checking your browser before accessing")
+	}
+	lower := bytes.ToLower(body)
 	for _, marker := range markers {
-		if bytes.Contains(lower, marker) {
+		if bytes.Contains(lower, []byte(marker)) {
 			return true
 		}
 	}
 	return false
+}
+
+func pageTitle(body []byte) string {
+	z := html.NewTokenizer(bytes.NewReader(body))
+	for {
+		switch z.Next() {
+		case html.ErrorToken:
+			return ""
+		case html.StartTagToken:
+			if z.Token().Data == "title" && z.Next() == html.TextToken {
+				return strings.TrimSpace(z.Token().Data)
+			}
+		}
+	}
 }
