@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Keller-EC/Jextant/internal/target"
@@ -386,6 +387,108 @@ func TestRetryAfterPausesAndHalvesRate(t *testing.T) {
 			t.Errorf("sleep %d = %s, want %s", i, sleeps[i], want[i])
 		}
 	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func emptyResponse(r *http.Request, status int, header http.Header) *http.Response {
+	return &http.Response{StatusCode: status, Header: header, Body: http.NoBody, Request: r}
+}
+
+func TestRetryAfterPausesParallelRequests(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		var mu sync.Mutex
+		var sent []time.Duration
+
+		client, err := NewClient(mustTarget(t, "http://example.test/"), "v0.1.0", Options{Rate: 40})
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		client.httpClient.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+			mu.Lock()
+			n := len(sent)
+			sent = append(sent, time.Since(start))
+			mu.Unlock()
+			if n >= 3 {
+				return emptyResponse(r, http.StatusNotFound, http.Header{}), nil
+			}
+			// The first three are in flight together. The fourth waits for its slot.
+			time.Sleep(60*time.Millisecond - time.Since(start))
+			return emptyResponse(r, http.StatusTooManyRequests, http.Header{"Retry-After": {"2"}}), nil
+		})
+
+		var wg sync.WaitGroup
+		for i := range 12 {
+			wg.Go(func() {
+				if _, err := client.Get(context.Background(), fmt.Sprintf("file-%d", i)); err != nil {
+					t.Errorf("Get: %v", err)
+				}
+			})
+		}
+		wg.Wait()
+
+		if len(sent) != 15 {
+			t.Fatalf("sent %d requests, want 15", len(sent))
+		}
+		for i, at := range sent[3:] {
+			if want := 2060*time.Millisecond + time.Duration(i)*50*time.Millisecond; at != want {
+				t.Errorf("request %d after the pause was sent at %s, want %s", i, at, want)
+			}
+		}
+	})
+}
+
+func TestRepeatedOverloadHasSlowdownLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, err := NewClient(mustTarget(t, "http://example.test/"), "v0.1.0", Options{Rate: 5})
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		seen := map[string]bool{}
+		client.httpClient.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+			if seen[r.URL.Path] {
+				return emptyResponse(r, http.StatusOK, http.Header{}), nil
+			}
+			seen[r.URL.Path] = true
+			return emptyResponse(r, http.StatusServiceUnavailable, http.Header{}), nil
+		})
+
+		want := []time.Duration{400, 800, 1600, 1600, 1600}
+		for i, interval := range want {
+			if _, err := client.Get(context.Background(), fmt.Sprintf("file-%d", i)); err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			if got := client.rateInterval; got != interval*time.Millisecond {
+				t.Errorf("interval after overload %d = %s, want %s", i+1, got, interval*time.Millisecond)
+			}
+		}
+	})
+}
+
+func TestPauseStopsOnCancel(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		client, err := NewClient(mustTarget(t, "http://example.test/"), "v0.1.0", Options{})
+		if err != nil {
+			t.Fatalf("NewClient: %v", err)
+		}
+		client.httpClient.Transport = transportFunc(func(r *http.Request) (*http.Response, error) {
+			return emptyResponse(r, http.StatusTooManyRequests, http.Header{"Retry-After": {"60"}}), nil
+		})
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		start := time.Now()
+		if _, err := client.Get(ctx, ""); !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("error = %v, want DeadlineExceeded", err)
+		}
+		if got := time.Since(start); got != time.Second {
+			t.Errorf("Get returned after %s, want 1s", got)
+		}
+	})
 }
 
 func TestRetryAfterCapAndDefault(t *testing.T) {

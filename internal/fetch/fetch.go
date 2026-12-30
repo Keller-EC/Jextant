@@ -28,6 +28,7 @@ const (
 	maxConsecutiveFailure = 10
 	defaultRetryAfter     = 5 * time.Second
 	maxRetryAfter         = 60 * time.Second
+	maxSlowdowns          = 3
 	readChunkSize         = 32 * 1024
 )
 
@@ -88,6 +89,8 @@ type Client struct {
 	rateMu       sync.Mutex
 	rateInterval time.Duration
 	nextSlot     time.Time
+	pausedUntil  time.Time
+	pauses       int
 
 	cacheMu sync.Mutex
 	cache   map[string]*Response
@@ -298,7 +301,7 @@ func (c *Client) getOnce(ctx context.Context, path, currentURL string, first boo
 	statusRetried := false
 
 	for {
-		resp, err := c.doAttempt(ctx, currentURL)
+		resp, pauses, err := c.doAttempt(ctx, currentURL)
 		if err != nil {
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
@@ -322,11 +325,7 @@ func (c *Client) getOnce(ctx context.Context, path, currentURL string, first boo
 
 		if (resp.Status == http.StatusTooManyRequests || resp.Status == http.StatusServiceUnavailable) && !statusRetried {
 			statusRetried = true
-			c.halveRate()
-			delay := retryAfter(resp.Header, c.clock.Now())
-			if err := c.clock.Sleep(ctx, delay); err != nil {
-				return nil, err
-			}
+			c.pause(retryAfter(resp.Header, c.clock.Now()), pauses)
 			continue
 		}
 
@@ -366,36 +365,41 @@ func (c *Client) getOnce(ctx context.Context, path, currentURL string, first boo
 	}
 }
 
-func (c *Client) doAttempt(ctx context.Context, rawURL string) (*Response, error) {
+// doAttempt sends one request. It also returns the number of pauses that had
+// happened before the request was sent.
+func (c *Client) doAttempt(ctx context.Context, rawURL string) (*Response, int, error) {
 	select {
 	case c.sem <- struct{}{}:
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, 0, ctx.Err()
 	}
 	defer func() { <-c.sem }()
 
-	if err := c.waitRate(ctx); err != nil {
-		return nil, err
+	pauses, err := c.waitRate(ctx)
+	if err != nil {
+		return nil, 0, err
 	}
-	if err := c.checkStopped(); err != nil {
-		return nil, err
+	if err := c.countRequest(); err != nil {
+		return nil, 0, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
+	resp, err := c.send(ctx, rawURL)
+	return resp, pauses, err
+}
 
+func (c *Client) countRequest() error {
 	c.mu.Lock()
+	defer c.mu.Unlock()
 	if c.stopped {
-		c.mu.Unlock()
-		return nil, ErrTooManyFailures
+		return ErrTooManyFailures
 	}
 	if c.requests >= c.maxRequests {
-		c.mu.Unlock()
-		return nil, ErrRequestLimit
+		return ErrRequestLimit
 	}
 	c.requests++
-	c.mu.Unlock()
+	return nil
+}
 
+func (c *Client) send(ctx context.Context, rawURL string) (*Response, error) {
 	attemptCtx, cancel := context.WithTimeout(ctx, c.timeout)
 	defer cancel()
 
@@ -427,27 +431,55 @@ func (c *Client) doAttempt(ctx context.Context, rawURL string) (*Response, error
 	}, nil
 }
 
-func (c *Client) waitRate(ctx context.Context) error {
-	c.rateMu.Lock()
-	now := c.clock.Now()
-	slot := now
-	if c.nextSlot.After(now) {
-		slot = c.nextSlot
-	}
-	c.nextSlot = slot.Add(c.rateInterval)
-	delay := slot.Sub(now)
-	c.rateMu.Unlock()
+// waitRate waits for the next free slot and returns the number of pauses so
+// far. A pause can start while a request waits, so the slot is checked again.
+func (c *Client) waitRate(ctx context.Context) (int, error) {
+	for {
+		c.rateMu.Lock()
+		now := c.clock.Now()
+		slot := now
+		if c.nextSlot.After(now) {
+			slot = c.nextSlot
+		}
+		c.nextSlot = slot.Add(c.rateInterval)
+		c.rateMu.Unlock()
 
-	if delay <= 0 {
-		return ctx.Err()
+		if delay := slot.Sub(now); delay > 0 {
+			if err := c.clock.Sleep(ctx, delay); err != nil {
+				return 0, err
+			}
+		}
+
+		c.rateMu.Lock()
+		paused := c.clock.Now().Before(c.pausedUntil)
+		pauses := c.pauses
+		c.rateMu.Unlock()
+		if !paused {
+			return pauses, ctx.Err()
+		}
 	}
-	return c.clock.Sleep(ctx, delay)
 }
 
-func (c *Client) halveRate() {
+// pause stops all requests for d and halves the rate. Requests sent before the
+// last pause report the same overload, so their answers only extend the pause.
+// The number of slowdowns is limited, otherwise a site that answers 503 to
+// some files would stretch the scan to hours.
+func (c *Client) pause(d time.Duration, pausesBefore int) {
 	c.rateMu.Lock()
-	c.rateInterval *= 2
-	c.rateMu.Unlock()
+	defer c.rateMu.Unlock()
+	if until := c.clock.Now().Add(d); until.After(c.pausedUntil) {
+		c.pausedUntil = until
+	}
+	if c.nextSlot.Before(c.pausedUntil) {
+		c.nextSlot = c.pausedUntil
+	}
+	if pausesBefore != c.pauses {
+		return
+	}
+	c.pauses++
+	if c.pauses <= maxSlowdowns {
+		c.rateInterval *= 2
+	}
 }
 
 func (c *Client) useFallback(path string) (string, bool) {
